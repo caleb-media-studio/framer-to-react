@@ -50,3 +50,31 @@ test('recursively exports descendants and text', async () => {
   assert.equal(result!.children![0].text, 'Test text')
   assert.equal(state.count, 2)
 })
+
+test('multiple preserved code component imports are emitted as real TSX lines', () => {
+  const input: import('../src/types.ts').Snapshot = {
+    format: 'framer-to-agent/canvas-snapshot-v1',
+    roots: [{
+      id: 'imports-root',
+      kind: 'FrameNode',
+      attributes: { name: 'Import fixture', layout: 'stack' },
+      children: [
+        { id: 'alpha', kind: 'ComponentInstanceNode', attributes: { name: 'Alpha', componentIdentifier: 'alpha' }, children: [] },
+        { id: 'beta', kind: 'ComponentInstanceNode', attributes: { name: 'Beta', componentIdentifier: 'beta' }, children: [] },
+      ],
+    }],
+    selectedCount: 1,
+    nodeCount: 3,
+    warnings: [],
+  }
+  const result = generateBundle(input, {
+    resolveCodeComponent(identifier) {
+      return { exportName: 'default', importPath: './components/' + identifier }
+    },
+  })
+  const imports = result.tsx.split('\n').filter(line => line.startsWith('import FTA_Code_'))
+  assert.equal(imports.length, 2)
+  assert.match(imports[0], /from "\.\/components\/alpha"$/)
+  assert.match(imports[1], /from "\.\/components\/beta"$/)
+  assert.doesNotMatch(result.tsx, /\\nimport FTA_Code_/)
+})
