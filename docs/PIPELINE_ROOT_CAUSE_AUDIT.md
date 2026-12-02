@@ -118,3 +118,15 @@ node scripts/smoke-generated-routes.ts /path/to/generated-app/dist /path/to/gene
 ```
 
 Omit `--max-routes` to check every published site route. The tool checks HTTP success, nonempty rendered source-node markup, browser exceptions, and broken images. By default it explicitly counts/excludes `/_design-pages/` authoring boards, which are not published pages; `--include-design-pages` tests those separately. It prints aggregate failures by route index without page content or route names unless `--show-paths` is intentionally specified for private local debugging. It does **not** establish pixel similarity with the Framer editor.
+
+### Full published-route browser sweep
+
+After the real application passed TypeScript and Vite, the reusable browser gate was run against the complete archived `source-coverage.json` route inventory at **1200 px and 390 px**, not a handpicked subset:
+
+- 165 total captured routes
+- 1 Framer design-board/authoring route counted and intentionally excluded from public-site checks
+- **164 published routes checked at each of two viewport widths**
+- **328 / 328 rendered successfully**
+- **0 browser exceptions, 0 broken images, 0 route-load failures**
+
+These checks prove the generated production application loads and renders source-node markup across its complete web-route inventory on two viewport widths. They **do not measure source-versus-target geometry, typography, interactions beyond loading, or Framer pixel fidelity**. The 401 original-capture completeness findings remain unchanged because they are part of the archived source.
