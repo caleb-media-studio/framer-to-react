@@ -1,6 +1,6 @@
 import type {CompressionStats} from './capture-zip.ts'
 import {captureUsedFonts,includeCapturedFonts} from './capture-fonts.ts'
-import type {ArchiveFiles,AssetRecord,Folder,PageDescriptor,PageRecord,Snapshot,SDKClient,Manifest} from './types.ts'
+import type {ArchiveFiles,AssetRecord,Folder,PageDescriptor,PageRecord,Snapshot,SDKClient,Manifest,SDKImageSource} from './types.ts'
 import {errorMessage,textFile} from './types.ts'
 interface ExportManifest extends Manifest {pages:PageRecord[];folder:string;warnings:string[];failures:string[];assets?:{referenced:number;bundled:number;bytes:number}}
 import { framer } from '@framer/plugin'
@@ -270,12 +270,13 @@ async function exportFolder(path:string, explicitPages:PageDescriptor[]|null = n
       try { if(typeof sdk[method]==='function')manifest[key]=jsonSafe(await sdk[method]()) }
       catch(e){manifest.warnings.push(method+' unavailable: '+errorMessage(e))}
     }
+    const imageSources=new Map<string,SDKImageSource>()
     for (const [i,page] of list.entries()) {
       setStatus(`Hydrating and reading ${i + 1}/${list.length}: ${page.path} (canvas may jump)...`)
       // Yield so the plugin UI gets a chance to render progress for larger exports.
       await new Promise(resolve => setTimeout(resolve, 0))
       try {
-        const snapshot = await capturePage(page)
+        const snapshot = await capturePage(page, undefined, undefined, imageSources)
         const item = packagePage(page, snapshot, {rawOnly})
         if (usedPaths.has(item.record.directory)) {
           const msg = `Duplicate export directory for ${page.path}; page ${page.id} skipped to prevent overwriting.`
@@ -294,14 +295,14 @@ async function exportFolder(path:string, explicitPages:PageDescriptor[]|null = n
     for (const p of manifest.pages) manifest.warnings.push(...(p.warnings??[]).map(w => `${p.path}: ${w}`))
     if (manifest.failures.length) manifest.warnings.push(...manifest.failures)
     setStatus('Reading shared components, saved styles, code files, and CMS schema...')
-    const library = await exportProjectLibrary(sdk,{rawOnly})
+    const library = await exportProjectLibrary(sdk,{rawOnly,imageSources})
     Object.assign(files, library.files)
     files['library/capture-capabilities.json']=JSON.stringify({adapter:'framer-public-plugin-api',layoutTemplates:'not exposed by installed public Plugin API',overlayTriggers:'not guaranteed by installed public Plugin API',vectorPathGeometry:'only when exposed on SDK node or SVG method',fontVariants:'used exact variants, missing sources reported'},null,2)
     setStatus('Collecting referenced images and SVG assets...')
     const snapshots=[...capturedSnapshots,...library.componentSnapshots]
     const fonts=await captureUsedFonts(sdk,snapshots,library.warnings)
     files['library/fonts.json']=JSON.stringify(fonts,null,2)
-    const assets=await bundleAssets(includeCapturedFonts(collectAssetReferences(snapshots),fonts))
+    const assets=await bundleAssets(includeCapturedFonts(collectAssetReferences(snapshots),fonts), globalThis.fetch, imageSources)
     Object.assign(files, assets.files)
     manifest.library = library.summary
     manifest.assets = {referenced:assets.manifest.length,bundled:assets.manifest.filter(x => x.bundled).length,bytes:assets.totalBytes}
@@ -336,15 +337,16 @@ async function exportSelection() {
   warningsEl.hidden = true
   diagnosticPanel.hidden = true
   try {
-    const snapshot = await captureSelection(sdk, 4000)
+    const imageSources=new Map<string,SDKImageSource>()
+    const snapshot = await captureSelection(sdk, 4000, imageSources)
     const rawOnly = true
     const bundle = {componentName:'selection',json:JSON.stringify(snapshot,null,2),agent:'# Raw selection archive\nCompile with the standalone React compiler.'}
     setStatus('Reading reusable components and styles...')
-    const library = await exportProjectLibrary(sdk,{rawOnly})
+    const library = await exportProjectLibrary(sdk,{rawOnly,imageSources})
     const snapshots=[snapshot,...library.componentSnapshots]
     const fonts=await captureUsedFonts(sdk,snapshots,library.warnings)
     library.files['library/fonts.json']=JSON.stringify(fonts,null,2)
-    const assets=await bundleAssets(includeCapturedFonts(collectAssetReferences(snapshots),fonts))
+    const assets=await bundleAssets(includeCapturedFonts(collectAssetReferences(snapshots),fonts), globalThis.fetch, imageSources)
     const report = buildDiagnosticsReport({snapshots:[snapshot],library,assets,selection:true})
     const handoff = bundle.agent + '\nConsult diagnostics.md and diagnostics.json for actual issues and component inventory.\n' + appendLibraryInstructions(library, assets)
     lastHandoff = handoff

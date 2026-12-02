@@ -5,6 +5,7 @@ import {unzipSync,zipSync,strToU8} from 'fflate'
 import {createHash} from 'node:crypto'
 import {compileCapturedArchive,type ArchiveFiles} from '../src/react-compiler.ts'
 import {packCaptureDocuments,unpackCaptureDocuments,validMember,CJSON_DATA,CJSON_REF} from '../src/cjson.ts'
+import {firstArchiveDifference,publicArchiveDifference} from '../src/archive-integrity.ts'
 
 const argv=process.argv.slice(2)
 if(argv.includes('--help')||argv.includes('-h')||!argv.length){
@@ -31,15 +32,17 @@ const fingerprints=new Map<string,string>()
 const digest=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex')
 function add(k:string,b:Uint8Array){
  if(k.endsWith('/'))return
- if(k.startsWith('preview/')||/\/node_modules\//.test(k))return
  if(!validMember(k)||Object.hasOwn(raw,k))throw Error('Unsafe or duplicate archive path '+k)
- raw[k]=text.test(k)?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b):new Uint8Array(b)
+ if(text.test(k)){
+  try{raw[k]=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b)}
+  catch{raw[k]=new Uint8Array(b)}
+ }else raw[k]=new Uint8Array(b)
 }
 function read(file:string){const bytes=fs.readFileSync(file);fingerprints.set(file,digest(bytes));return bytes}
 if(root){
  const walk=(dir:string):void=>{for(const e of fs.readdirSync(dir,{withFileTypes:true})){
   const p=path.join(dir,e.name),rel=path.relative(root,p).split(path.sep).join('/')
-  if(rel==='preview'||e.name==='node_modules'||e.name==='.git')continue
+  if(e.name==='.git')continue
   if(e.isSymbolicLink())throw Error('Symlink in source '+rel)
   if(e.isDirectory())walk(p);else if(e.isFile())add(rel,read(p))
  }}
@@ -52,7 +55,6 @@ if(root){
   if(name.endsWith('/'))return false
   if(!validMember(name)||seen.has(name))throw Error('Unsafe or duplicate ZIP member: '+name)
   seen.add(name)
-  if(name.startsWith('preview/')||name.includes('/node_modules/'))return false
   expanded+=file.originalSize
   if(expanded>768*1024*1024||seen.size>100000)throw Error('ZIP expansion budget exceeded')
   return true
@@ -63,6 +65,8 @@ const verifySource=()=>{for(const [p,hash] of fingerprints)if(digest(fs.readFile
 const parent=path.dirname(outPath);fs.mkdirSync(parent,{recursive:true})
 if(command==='pack'){
  const packed=await packCaptureDocuments(raw)
+ const mismatch=await firstArchiveDifference(raw,await unpackCaptureDocuments(packed))
+ if(mismatch)throw Error('Lossless CJSON round trip failed: '+JSON.stringify(publicArchiveDifference(mismatch)))
  const zip=zipSync(Object.fromEntries(Object.entries(packed).map(([k,v])=>[k,typeof v==='string'?strToU8(v):v])),{level:6})
  verifySource()
  fs.writeFileSync(outPath,zip,{flag:'wx'})

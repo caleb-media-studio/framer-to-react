@@ -1,4 +1,4 @@
-import type {SDKClient,JsonObject,DesignNode,Snapshot,ArchiveFiles,LibraryResult,AssetReferences,URLReference,InlineSVG,FontDescriptor,AssetRecord,AssetResult} from './types.ts'
+import type {SDKClient,JsonObject,DesignNode,Snapshot,ArchiveFiles,LibraryResult,AssetReferences,URLReference,InlineSVG,FontDescriptor,AssetRecord,AssetResult,SDKImageSource} from './types.ts'
 import {errorMessage} from './types.ts'
 type AssetFetcher=(url:string,options:RequestInit)=>Promise<Pick<Response,'ok'|'status'|'arrayBuffer'> & {headers?:Pick<Headers,'get'>}>
 import {buildFontCss} from "./font-faces.ts"
@@ -32,9 +32,16 @@ const fields = (item:JsonObject, names:string[]):JsonObject => {
   return row
 }
 
-export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false}={}):Promise<LibraryResult> {
+export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false,imageSources}:{rawOnly?:boolean;imageSources?:Map<string,SDKImageSource>}={}):Promise<LibraryResult> {
   const warnings:string[] = []
   const files:ArchiveFiles = {}
+  const emittedFolders = new Set<string>()
+  const uniqueFolder = (base:string):string => {
+    let folder = base, counter = 2
+    while (emittedFolders.has(folder)) folder = base + '-' + counter++
+    emittedFolders.add(folder)
+    return folder
+  }
   const colorStyles = await list(framer, 'getColorStyles', warnings)
   const textStyles = await list(framer, 'getTextStyles', warnings)
   const colors = colorStyles.map(s => fields(s, ['id','name','light','dark']))
@@ -83,12 +90,12 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false}={})
     if (seen.has(id)) continue
     seen.add(id)
     try {
-      const state = {count:0, maxNodes:5000, warnings:new Set<string>()}
+      const state = {count:0, maxNodes:5000, warnings:new Set<string>(), truncated:false}
       await hydrateCanvas(node, state.warnings)
-      const root = await readLayer(node, state)
+      const root = await readLayer(node, state, 0, [], imageSources)
       if (!root) throw Error("Component root unavailable")
       const snapshot = {format:'framer-to-agent/component-snapshot-v1', disclaimer:'Framer public Plugin API properties only, not private document source.',roots:[root],nodeCount:state.count,warnings:[...state.warnings]}
-      const folder = 'library/components/' + slug(node.componentName || node.name || 'Component') + '-' + slug(id).slice(0,16)
+      const folder = uniqueFolder('library/components/' + slug(node.componentName || node.name || 'Component') + '-' + slug(id).slice(-40))
       const bundle = rawOnly ? null : generateBundle(snapshot)
       if (bundle) {
         files[folder + '/Component.tsx'] = bundle.tsx
@@ -96,7 +103,7 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false}={})
       }
       files[folder + '/design.json'] = JSON.stringify(snapshot, null, 2)
       files[folder + '/AGENT.md'] = bundle?.agent || 'Raw reusable component definition; compile from design.json.'
-      componentFiles.push({id, name:node.componentName || node.name || id, folder, nodeCount:state.count, truncated:state.count >= state.maxNodes,warnings:snapshot.warnings})
+      componentFiles.push({id, name:node.componentName || node.name || id, folder, nodeCount:state.count, truncated:state.truncated,warnings:snapshot.warnings})
       componentSnapshots.push(snapshot)
     } catch (e) {warnings.push('Component ' + id + ': ' + errMsg(e))}
   }
@@ -108,13 +115,13 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false}={})
   const vectorSets = await list(framer, 'getNodesWithType', warnings, 'VectorSetNode')
   for (const vectorSet of vectorSets) {
     try {
-      const state = {count:0, maxNodes:5000, warnings:new Set<string>()}
-      const root = await readLayer(vectorSet, state)
+      const state = {count:0, maxNodes:5000, warnings:new Set<string>(), truncated:false}
+      const root = await readLayer(vectorSet, state, 0, [], imageSources)
       if (!root) continue
-      const folder = 'library/vector-sets/' + slug(vectorSet.name || vectorSet.id || 'icons')
+      const folder = uniqueFolder('library/vector-sets/' + slug(vectorSet.name || 'icons') + '-' + slug(vectorSet.id || 'unknown').slice(-40))
       const snapshot = {format:'framer-to-agent/vector-set-snapshot-v1', roots:[root], warnings:[...state.warnings]}
       files[folder + '/design.json'] = JSON.stringify(snapshot, null, 2)
-      vectorSetRecords.push({id:vectorSet.id || null, name:vectorSet.name || null, folder, count:state.count, truncated:state.count >= state.maxNodes})
+      vectorSetRecords.push({id:vectorSet.id || null, name:vectorSet.name || null, folder, count:state.count, truncated:state.truncated})
       componentSnapshots.push(snapshot)
     } catch (error) { warnings.push('Vector set ' + (vectorSet.name || vectorSet.id) + ': ' + errMsg(error)) }
   }
@@ -173,7 +180,7 @@ export function collectAssetReferences(snapshots:Snapshot[]):AssetReferences {
   const seen = new WeakSet()
   const vectorPaths = new Set()
   function visit(obj:JsonObject, origin:string, depth = 0, parentKey = ''):void {
-    if (!obj || typeof obj !== 'object' || depth > 24 || seen.has(obj)) return
+    if (!obj || typeof obj !== 'object' || depth > 512 || seen.has(obj)) return
     seen.add(obj)
     const font = obj.attributes?.font || obj.font
     if (font && typeof font === 'object' && typeof font.url === 'string' && typeof font.family === 'string') {
@@ -217,26 +224,44 @@ const isFramerAsset = (uri:string) => {
   try {const url = new URL(uri);return url.protocol === 'https:' && (url.hostname === 'framerusercontent.com' || url.hostname.endsWith('.framerusercontent.com') || url.hostname === 'fonts.gstatic.com')}
   catch {return false}
 }
-export async function bundleAssets(references:AssetReferences, fetchFn:AssetFetcher = globalThis.fetch):Promise<AssetResult> {
+export async function bundleAssets(references:AssetReferences, fetchFn:AssetFetcher = globalThis.fetch, imageSources?:ReadonlyMap<string,SDKImageSource>):Promise<AssetResult> {
   const files:ArchiveFiles = {}
   const manifest:AssetRecord[] = []
   const warnings:string[] = []
   let totalBytes = 0
   for (const [i, asset] of references.urls.slice(0, MAX_ASSETS).entries()) {
     const row:AssetRecord = {...asset,bundled:false}
-    if (!isFramerAsset(asset.url)) {
+    const image = imageSources?.get(asset.url)
+    const allowURLDownload = isFramerAsset(asset.url)
+    if (typeof image?.getData !== 'function' && !allowURLDownload) {
       row.reason = 'External or unsupported host; URL preserved without network request'
       manifest.push(row)
       continue
     }
     try {
-      const response = await fetchFn(asset.url, {credentials:'omit',mode:'cors'})
-      if (!response.ok) throw new Error('HTTP ' + response.status)
-      const declaredSize = Number(response.headers?.get('content-length') || 0)
-      if (declaredSize > MAX_ASSET_BYTES || declaredSize + totalBytes > MAX_TOTAL_BYTES) throw new Error('Download size limit exceeded')
-      const blob = new Uint8Array(await response.arrayBuffer())
-      if (blob.byteLength > MAX_ASSET_BYTES || blob.byteLength + totalBytes > MAX_TOTAL_BYTES) throw new Error('Download size limit exceeded')
-      const path = 'assets/file-' + String(i+1).padStart(4,'0') + extension(response.headers?.get('content-type')?.split(';')[0], asset.url)
+      let blob:Uint8Array|undefined
+      let mimeType:string|undefined
+      if (typeof image?.getData === 'function') {
+        try {
+          const original = await image.getData()
+          blob = new Uint8Array(original.bytes)
+          mimeType = original.mimeType
+        } catch (error) {
+          warnings.push('Native Framer asset data unavailable for ' + asset.url + ': ' + errMsg(error))
+        }
+      }
+      if (!blob) {
+        if (!allowURLDownload)throw new Error('Native asset data unavailable; external URL download blocked')
+        const response = await fetchFn(asset.url, {credentials:'omit',mode:'cors'})
+        if (!response.ok) throw new Error('HTTP ' + response.status)
+        const declaredSize = Number(response.headers?.get('content-length') || 0)
+        if (declaredSize > MAX_ASSET_BYTES || declaredSize + totalBytes > MAX_TOTAL_BYTES) throw new Error('Download size limit exceeded')
+        blob = new Uint8Array(await response.arrayBuffer())
+        mimeType = response.headers?.get('content-type')?.split(';')[0]
+      }
+      if (blob.byteLength > MAX_ASSET_BYTES || blob.byteLength + totalBytes > MAX_TOTAL_BYTES) throw new Error('Asset size limit exceeded')
+      const path = 'assets/file-' + String(i+1).padStart(4,'0') + extension(mimeType, asset.url)
+      row.mimeType = mimeType
       files[path] = blob
       totalBytes += blob.byteLength
       row.bundled = true

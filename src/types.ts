@@ -72,7 +72,7 @@ export interface SDKClient {
   getNodesWithType?:(type:any)=>Promise<SDKNode[]>
   [method:string]:any
 }
-export interface CaptureState {count:number;maxNodes:number;warnings:Set<string>}
+export interface CaptureState {count:number;maxNodes:number;warnings:Set<string>;truncated?:boolean}
 export interface HydrationOptions {timeoutMs?:number;pollMs?:number}
 export interface PageInput {id?:string;path:string;type?:string;pathIsInferred?:boolean}
 export interface PageDescriptor extends PageInput {id:string;title:string;type:string;node:SDKNode;pathIsInferred:boolean}
@@ -81,7 +81,8 @@ export interface URLReference {url:string;usedBy:string[]}
 export interface InlineSVG {source:string;usedBy:string;path?:string;nodeId?:string|null;nodeName?:string|null}
 export interface FontDescriptor {family:string;url?:string;weight?:number|string;style?:string}
 export interface AssetReferences {urls:URLReference[];inlineSvg:InlineSVG[];fontFamilies?:string[];fontDescriptors?:FontDescriptor[]}
-export interface AssetRecord {url?:string;usedBy:string[];path?:string;bundled:boolean;type?:string;nodeId?:string|null;nodeName?:string|null;reason?:string}
+export interface SDKImageSource {url?:string;getData?:()=>Promise<{bytes:Uint8Array|ArrayBuffer;mimeType:string}>}
+export interface AssetRecord {url?:string;usedBy:string[];path?:string;bundled:boolean;type?:string;mimeType?:string;nodeId?:string|null;nodeName?:string|null;reason?:string}
 export interface LibraryResult {files:ArchiveFiles;componentSnapshots:Snapshot[];warnings:string[];summary:Record<string,number>;limitations:string[]}
 export interface AssetResult {files:ArchiveFiles;manifest:AssetRecord[];warnings:string[];totalBytes:number}
 export type Severity='error'|'warning'|'review'|'info'

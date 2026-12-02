@@ -1,5 +1,6 @@
 import {zipSync,strToU8} from 'fflate'
-import {packCaptureDocuments} from './cjson.ts'
+import {packCaptureDocuments,unpackCaptureDocuments} from './cjson.ts'
+import {firstArchiveDifference,publicArchiveDifference} from './archive-integrity.ts'
 import type {ArchiveFiles} from './types.ts'
 export interface CompressionStats {plainZipBytes:number;cjsonZipBytes:number;elapsedMs:number}
 const zip=(files:Readonly<ArchiveFiles>)=>zipSync(Object.fromEntries(Object.entries(files).map(([p,v])=>[p,typeof v==='string'?strToU8(v):v])),{level:6})
