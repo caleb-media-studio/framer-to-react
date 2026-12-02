@@ -4,6 +4,7 @@ import {EDITOR_NODES,EDITOR_ICON_CONTROLS,parseEditorNodes,createEditorNodeResol
 import {EDITOR_SOURCE,parseEditorSource,createEditorTextResolver} from './editor-source.ts'
 import {prepareOfficialLayouts} from './official-layouts.ts'
 import {generatePreviewFiles,capturedNode} from './preview.ts'
+import {applyEditorTypography} from './editor-typography-evidence.ts'
 import {unpackCaptureDocuments,isCaptureDocument} from './cjson.ts'
 import {resolveExactIcon} from './icon-resolver.ts'
 import {svgPath,safeSvg,svgMarkup} from './vectors.ts'
@@ -76,6 +77,8 @@ function compileDecoded(rawFiles:Readonly<ArchiveFiles>,icons:Map<string,string>
  Object.assign(source,editor?.assets??{},editor?.components?.assets??{})
  if(editor?.components)issues.push(...editor.components.issues)
  const files=generatePreviewFiles(pages,source,{title:manifest.projectName||'Framer export',diagnostics,layoutSource:editor?.layouts??parseCapturedLayouts(source),editorText:editor?.text,componentSource:editor?.components?.components,resolveCapturedIcon:n=>icons.get(iconIdentity(n))||null})
+ const typographyReport=applyEditorTypography(source,files,manifest)
+ if(typographyReport?.unmatchedEditorTextNodes)issues.push({stage:'capture',severity:'review',code:'editor-typography-nodes-unmatched',count:typographyReport.unmatchedEditorTextNodes,message:'Some editor typography node IDs are not present in generated React source'})
  // Source completeness is independent of whether React builds successfully.
  const editorReport=editor?.text.report()
  const covered=new Set(editorReport?.scope.pages??[])
@@ -102,7 +105,7 @@ function compileDecoded(rawFiles:Readonly<ArchiveFiles>,icons:Map<string,string>
  }
  const emitted=Object.keys(files).filter(p=>/\/breakpoints\/[^/]+\/Component\.tsx$/.test(p)).length
  if(emitted!==variants)throw Error('Compiler emitted '+emitted+' of '+variants+' expected variants')
- const report={format:'framer-to-agent/compile-report-v1',routes:pages.length,snapshots,expectedVariants:variants,emittedVariants:emitted,captureIssues:issues,captureDiagnostics,captureStatus:issues.some(i=>i.severity==='error')?'incomplete':issues.length?'limitations-reported':'no-known-structural-errors',sourceOnly:true,build:{status:'not-run'},fidelity:{status:'unverified',reason:'A separate browser comparison against the authorized source is required.'}}
+ const report={...(typographyReport?{editorTypography:typographyReport}:{}),format:'framer-to-agent/compile-report-v1',routes:pages.length,snapshots,expectedVariants:variants,emittedVariants:emitted,captureIssues:issues,captureDiagnostics,captureStatus:issues.some(i=>i.severity==='error')?'incomplete':issues.length?'limitations-reported':'no-known-structural-errors',sourceOnly:true,build:{status:'not-run'},fidelity:{status:'unverified',reason:'A separate browser comparison against the authorized source is required.'}}
  const pkg=parse<GeneratedPackage>(files,'preview/package.json')
  pkg.scripts['build:react']=pkg.scripts.build
  pkg.scripts.build='node scripts/build-react.ts'

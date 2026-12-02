@@ -106,6 +106,10 @@ Code components are resolved by captured identifiers and exported names, not by 
 
 Each route is loaded on demand with React lazy imports. Shared components and layout modules remain reusable across routes.
 
+## Optional editor typography source
+
+The public Framer Plugin API does not expose exact text metrics for some canvas text. If you have independently captured those metrics through an authorized Framer editor tree, include a `library/editor-typography.txt` sidecar **inside an extracted archive copy**. It must use `framer-to-react/verified-typography-v1`, carry the exact page IDs and paths from `manifest.json`, and group original Framer node IDs by their captured style values. The compiler checks identity, applies styles only to exact generated node IDs, and emits `editor-typography-report.json` showing matched and unmatched nodes. It neither estimates font sizes nor changes the source capture. Do not fabricate metrics or use another project's evidence. This improves text rendering but does not repair missing SVG paths, component source, or behavior.
+
 ## Fidelity and limitations
 
 This is early-stage open-source software. The Framer API does not expose every editor feature, and captured code can depend on Framer-specific runtime features. Font licensing, external assets, complex interactions, rich text, inherited templates and private or unpublished routes may require additional source data or manual work.
