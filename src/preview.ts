@@ -154,6 +154,16 @@ export function generatePreviewFiles(pages:PageRecord[], sourceFiles:ArchiveFile
     if (codeFiles.some(f => /from\s*["']framer-motion["']/.test(f.source))) pkg.dependencies['framer-motion'] = '^12.0.0'
     files['preview/package.json'] = JSON.stringify(pkg,null,2)
     const ts = JSON.parse(textFile(files,'preview/tsconfig.json'))
+    // Framer-authored code components can contain unannotated callback parameters.
+    // Keep their sources unchanged and retain all other strict checks. This opt-out
+    // is explicit and documented rather than injecting @ts-nocheck into source files.
+    ts.compilerOptions.noImplicitAny = false
+    files['preview/typecheck-policy.json'] = JSON.stringify({
+      source: 'Framer-authored code components',
+      originalCodeFiles: codeFiles.length,
+      noImplicitAny: false,
+      reason: 'Original code components may include implicit-any callback parameters; generated TSX and all other strict diagnostics remain enabled.'
+    },null,2)
     ts.compilerOptions.paths = { ...(ts.compilerOptions.paths || {}), framer:['./src/framer-compat.ts'] }
     files['preview/tsconfig.json'] = JSON.stringify(ts,null,2)
     files['preview/vite.config.ts'] = `import { defineConfig } from 'vite'\nimport tailwindcss from '@tailwindcss/vite'\nimport { fileURLToPath } from 'node:url'\nexport default defineConfig({plugins:[tailwindcss()],resolve:{alias:[{find:/^framer$/,replacement:fileURLToPath(new URL('./src/framer-compat.ts',import.meta.url))}]},server:{host:'127.0.0.1'}})\n`

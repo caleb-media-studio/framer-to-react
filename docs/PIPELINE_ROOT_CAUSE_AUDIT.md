@@ -57,7 +57,7 @@ To trace a defect: compare the public SDK property → raw `design.json` → ver
 Validated on Node 24 with clean `npm ci`:
 
 - `npm run typecheck`: passed
-- `npm test`: **173/173 passed**, including 7 semantic, 7 capture and 4 new archive-integrity regressions
+- `npm test`: **176/176 passed**, including 10 semantic, 7 capture and 4 new archive-integrity regressions
 - `npm run build`: passed
 - `node examples/create-archive.ts <source.zip>` and `node bin/framer-to-react.ts compile <source.zip> --out <app>`: passed on synthetic fixture with **2 routes / 4 variants**
 - `npm install && npm run build` inside generated React project: passed
@@ -78,3 +78,43 @@ Validated on Node 24 with clean `npm ci`:
 - [Framer Code Component definitions](https://www.framer.com/developers/reference/plugins-component-node)
 
 The public Plugin API is not equivalent to Framer's private internal project JSON. Unsupported fields must be reported as unknown, not silently filled with guessed values.
+
+## Real captured project: GrydBase source archive (read-only validation)
+
+The Operator workspace contains a December 1 GrydBase Framer CJSON capture. Two local copies have the same CJSON and reference-table SHA-256. This is a **real source archive**, not a synthetic fixture. Its contents have not been uploaded to GitHub or embedded in the public regression suite.
+
+- The current CLI decoded the capture and generated **165 routes and 493 responsive variants**.
+- It reported **401 capture diagnostics**, primarily 165 editor-text and 165 editor-node authoritative-coverage review findings, 64 missing component-definition review findings, and one truncation finding. Capture text/node coverage is 0/165 authoritative sidecar routes, not proof that ordinary text or nodes are wholly absent.
+- Original asset manifest reports 40/40 assets marked bundled. Source authenticity and pixel parity remain unverified.
+- The initial generated React application **failed TypeScript checking with 18 errors in 10 files**. This was the first proven build-stage defect after a successful CJSON/semantic compilation, not a compression failure.
+- **9 TS7006 errors** originated in 4 Framer-authored source code components with unannotated callback parameters. Their bytes are preserved exactly. The generated `tsconfig.json` retains `strict: true` but explicitly sets `noImplicitAny: false` when original code components are included, and emits `typecheck-policy.json` documenting this tradeoff. Because this is one generated TypeScript project, the flag applies across its modules; all other strict checks remain enabled. Real-source code should eventually receive explicit parameter types to restore full strictness.
+- **9 TS2326 errors** were created at the TSX generation boundary. Fresh object literals spread into JSX code components caused nested excess-property type errors for valid captured data rows containing Framer-origin IDs. The generator now creates a typed, non-fresh local `sourceControls` binding inside its emitted JSX, preserving every captured source field and allowing TypeScript structural compatibility checks, rather than deleting keys or casting to `any`.
+- Regression coverage in `tests/pipeline-regressions.test.ts` verifies control preservation and the transparent source-typecheck policy.
+
+**Compiler first-divergence classification:** The 18 failures came from the imported source-code compatibility boundary and fresh JSX-props generation boundary. They were distinct from the 401 pre-existing capture-completeness findings. The repairs are generic, not GrydBase-specific.
+
+The real project build is a separate validation checkpoint; it does not automatically establish any Framer-to-React visual fidelity.
+
+### Real-project regression validation after the compiler fixes
+
+The revised generator now emits string/number/boolean **literal type assertions on control leaves**, but keeps containing arrays mutable and preserves every captured key, including nested source IDs. This is necessary for typed code components with discriminated props such as `previewState: "one" | "multiple" | "empty"` and ordinary mutable `Point[]`. Using `as const` on entire controls would create readonly arrays and cause a different type error. Using `any` or dropping IDs would hide the error or discard source data.
+
+A new regression invokes the real TypeScript semantic checker against generated controls and a mock component contract, asserting compatibility with mutable arrays and string-literal union props. This catches errors that TSX parsing or `transpileModule` alone cannot.
+
+The archived 165-route/493-variant CJSON file was decoded a second time with these fixes, generating a fresh React application in a temporary directory. It **successfully passed TypeScript and the Vite production build**, whereas the original unpatched generation produced 18 TypeScript errors and the first partial repair widened literal strings and produced 387 errors. These are root-cause compiler behavior differences, not source archive mutations.
+
+A Chromium smoke test against four actual website routes at desktop 1200px and mobile 390px produced **8/8 successful route/viewport checks**, with no browser exceptions or broken images observed in that sample. It was a runtime check, not an independent Framer visual screenshot comparison.
+
+The generic `scripts/smoke-generated-routes.ts` tool accepts a generated `dist/` directory and `source-coverage.json`, checks arbitrary captured routes at specified viewport widths and logs aggregated counts instead of raw project contents. It explicitly distinguishes authoring-only `/_design-pages/` routes from published site routes. `--include-design-pages` can test those separately; excluded counts are always disclosed. Any browser errors are attributed to the runtime stage, not CJSON.
+
+The full production build warned about one or more JavaScript chunks exceeding 500 kB. This is a performance follow-up, not a TypeScript/build failure. Source completeness and pixel parity remain unresolved until a fresh authoritative editor capture and independent source screenshot comparisons are available.
+
+### Reusable generated-project browser check
+
+Run after creating and building a generated React project, with no access to the private original Framer editor required:
+
+```sh
+node scripts/smoke-generated-routes.ts /path/to/generated-app/dist /path/to/generated-app/source-coverage.json --max-routes=20 --widths=1200,390
+```
+
+Omit `--max-routes` to check every published site route. The tool checks HTTP success, nonempty rendered source-node markup, browser exceptions, and broken images. By default it explicitly counts/excludes `/_design-pages/` authoring boards, which are not published pages; `--include-design-pages` tests those separately. It prints aggregate failures by route index without page content or route names unless `--show-paths` is intentionally specified for private local debugging. It does **not** establish pixel similarity with the Framer editor.

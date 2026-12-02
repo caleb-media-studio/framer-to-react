@@ -5,6 +5,18 @@ import {validateInlineRuns} from './inline-text.ts'
 import type {Attributes,DesignNode,Snapshot,Axis,CSSProperties,RenderOptions,CodeImport,ReusableBlock,NativeField} from './types.ts'
 import {svgMarkup, svgPath, inheritsIconColor} from './vectors.ts'
 /** Deterministic first-pass TSX / Tailwind / CSS generator from canvas snapshots. */
+// Preserve the literal types of captured control leaf values while keeping arrays
+// mutable. A top-level `as const` would produce readonly Point[] and break real
+// source CodeComponent prop types; widening all literals breaks discriminated unions.
+function codeControlLiteral(value:unknown):string {
+  if(value===null)return 'null'
+  if(Array.isArray(value))return '['+value.map(codeControlLiteral).join(',')+']'
+  if(value&&typeof value==='object'){
+    return '{'+Object.entries(value).filter(([,v])=>v!==undefined && typeof v!=='function').map(([k,v])=>'['+JSON.stringify(k)+']:'+codeControlLiteral(v)).join(',')+'}'
+  }
+  if(typeof value==='string'||typeof value==='number'||typeof value==='boolean')return JSON.stringify(value)+' as const'
+  return 'undefined'
+}
 // JSX literal attributes interpret entities and cannot represent embedded quotes safely.
 const jsxAttr=(value:string):string=>/[\"&<>\r\n]/.test(value)?'{'+JSON.stringify(value)+'}':JSON.stringify(value)
 
@@ -423,7 +435,7 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
         const alias = `FTA_Code_${id}`
         codeImports.set(alias, resolved)
         const controls = attrs.controls && typeof attrs.controls === 'object' ? attrs.controls : {}
-        return `${indent}<div ${classAttr}><${alias} {...${JSON.stringify(controls)}} /></div>`
+        return `${indent}<div ${classAttr}>{(() => { const sourceControls = ${codeControlLiteral(controls)}; return <${alias} {...sourceControls} /> })()}</div>`
       }
     }
     if (node.kind === 'ComponentInstanceNode' && !(node.children || []).length && typeof options.resolveCanvasComponent === 'function' && activeInstanceExpansions < MAX_INSTANCE_DEPTH) {

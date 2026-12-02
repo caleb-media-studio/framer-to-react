@@ -64,3 +64,60 @@ test('source attributes containing quotes and entities emit valid TSX without ch
  assert.equal(result.diagnostics?.length,0)
  assert.ok(result.outputText.includes(JSON.stringify(label)))
 })
+
+test('generated code component controls preserve extra source keys without fresh JSX prop excess-property checks',()=>{
+ const captured:DesignNode={id:'code',kind:'ComponentInstanceNode',attributes:{componentIdentifier:'codeFile/example:default',controls:{
+  points:[{id:'source-row-1',date:'2026-08-03',value:1400,comparison:980}],
+  title:'Revenue'
+ }}}
+ const {tsx}=generateBundle(snapshot(captured),{resolveCodeComponent:()=>({exportName:'default',importPath:'./Chart'})})
+ assert.match(tsx,/const sourceControls = /)
+ assert.match(tsx,/return <FTA_Code_\d+ \{\.\.\.sourceControls\} \/>/)
+ assert.match(tsx,/source-row-1/)
+ assert.doesNotMatch(tsx,/<FTA_Code_\d+ \{\.\.\.\{\"points\"/)
+ const parsed=ts.transpileModule(tsx,{reportDiagnostics:true,fileName:'Component.tsx',compilerOptions:{jsx:ts.JsxEmit.ReactJSX}})
+ assert.equal(parsed.diagnostics?.length,0)
+})
+test('original Framer code typecheck compatibility is explicit and preserves source file bytes',()=>{
+ const root=frame('page')
+ const dir='pages/_index/breakpoints/1-Primary'
+ const original='export default function Chart(props: {points: unknown[]}) { return <div>{props.points.map(p=>String(p))}</div> }'
+ const files=generatePreviewFiles([{path:'/',directory:'pages/_index',breakpoints:[{id:root.id,name:'Primary',width:1200,primary:true,directory:dir}]}],{
+  [dir+'/design.json']:JSON.stringify(snapshot(root)),
+  'assets/manifest.json':'{"assets":[]}',
+  'library/code-files.json':JSON.stringify([{id:'codeFile/chart',exportPath:'library/code/Chart.tsx',exports:['default']}]),
+  'library/code/Chart.tsx':original
+ })
+ const config=JSON.parse(requireText(files['preview/tsconfig.json']))
+ const policy=JSON.parse(requireText(files['preview/typecheck-policy.json']))
+ assert.equal(config.compilerOptions.strict,true)
+ assert.equal(config.compilerOptions.noImplicitAny,false)
+ assert.equal(policy.originalCodeFiles,1)
+ assert.equal(requireText(files['preview/src/components/code/Chart.tsx']),original)
+ const withoutCode=preview(root)
+ assert.equal(JSON.parse(requireText(withoutCode['preview/tsconfig.json'])).compilerOptions.noImplicitAny,undefined)
+})
+
+test('captured code controls typecheck against real literal-union and mutable-array component props',()=>{
+ const captured:DesignNode={id:'chart',kind:'ComponentInstanceNode',attributes:{componentIdentifier:'codeFile/example:default',controls:{
+  previewState:'one',
+  points:[{id:'source-row-1',date:'2026-08-03',value:1400}]
+ }}}
+ const {tsx}=generateBundle(snapshot(captured),{resolveCodeComponent:()=>({exportName:'default',importPath:'./Chart'})})
+ const expression=tsx.match(/const sourceControls = ([\s\S]*?); return <FTA_Code_\d+/)?.[1]
+ assert.ok(expression,'Generated JSX must bind captured controls in a typed local variable')
+ const programText=`type Point={date:string;value:number};
+ type Props={previewState:"multiple"|"empty"|"one";points:Point[]};
+ declare function accept(props:Props):void;
+ const sourceControls=${expression};
+ accept(sourceControls);`
+ const file=ts.createSourceFile('source-controls.ts',programText,ts.ScriptTarget.ES2022,true,ts.ScriptKind.TS)
+ const host=ts.createCompilerHost({strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,skipLibCheck:true})
+ const originalGet=host.getSourceFile.bind(host)
+ host.getSourceFile=(name,languageVersion,onError,shouldCreateNewSourceFile)=>name==='source-controls.ts'?file:originalGet(name,languageVersion,onError,shouldCreateNewSourceFile)
+ const typed=ts.createProgram(['source-controls.ts'],{strict:true,noEmit:true,target:ts.ScriptTarget.ES2022,skipLibCheck:true},host)
+ const diagnostics=ts.getPreEmitDiagnostics(typed)
+ assert.deepEqual(diagnostics.map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+ assert.match(expression,/"source-row-1" as const/)
+ assert.doesNotMatch(expression,/\] as const/)
+})
