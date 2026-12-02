@@ -1,4 +1,4 @@
-import type {SDKNode,SDKClient,DesignNode,Attributes,Snapshot,CaptureState,HydrationOptions} from './types.ts'
+import type {SDKNode,SDKClient,DesignNode,Attributes,Snapshot,CaptureState,HydrationOptions,SDKImageSource} from './types.ts'
 import {errorMessage} from './types.ts'
 import { isTextNode } from '@framer/plugin'
 /**
@@ -21,7 +21,7 @@ const FIELDS = [
   'gridItemFillCellHeight', 'gridItemHorizontalAlignment',
   'gridItemVerticalAlignment', 'link', 'linkOpenInNewTab',
   'linkRelValues', 'linkSmoothScroll', 'linkPreserveParams',
-  'isBreakpoint', 'isPrimaryBreakpoint', 'font', 'fontName', 'fontFamily',
+  'isBreakpoint', 'isPrimaryBreakpoint', 'isVariant', 'isPrimaryVariant', 'inheritsFromId', 'gesture', 'originalId', 'font', 'fontName', 'fontFamily',
   'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'fontFeatureSettings', 'textTransform', 'textDecoration', 'paragraphSpacing', 'balance', 'textStyle', 'textStyleId', 'tag', 'viewBox', 'onTap',
   'textAlign', 'textAlignment', 'textColor', 'color', 'text', 'inlineTextStyle',
   'textTruncation', 'componentIdentifier', 'componentName', 'controls',
@@ -42,7 +42,7 @@ export function jsonSafe(value:unknown, depth = 0, seen = new WeakSet<object>())
       const keys = Object.keys(value)
       // Framer SDK assets and styles can be class instances with non-enumerable fields.
       if (!Array.isArray(value)) {
-        for (const key of ['id', 'name', 'url', 'src', 'color', 'value', 'type', 'family', 'selector', 'weight', 'style', 'fontSize', 'lineHeight', 'letterSpacing', 'textAlign', 'alignment', 'tag', 'transform', 'font', 'breakpoints', 'minWidth', 'paragraphSpacing', 'balance', 'path', 'light', 'dark', 'imageUrl', 'alt', 'altText']) {
+        for (const key of ['id', 'name', 'url', 'src', 'color', 'value', 'type', 'family', 'selector', 'weight', 'style', 'fontSize', 'lineHeight', 'letterSpacing', 'textAlign', 'alignment', 'tag', 'transform', 'font', 'breakpoints', 'minWidth', 'paragraphSpacing', 'balance', 'path', 'light', 'dark', 'imageUrl', 'alt', 'altText', 'angle', 'stops']) {
           if (!keys.includes(key) && key in value) keys.push(key)
         }
       }
@@ -97,8 +97,20 @@ export async function hydrateCanvas(node:SDKNode, warnings:Set<string>, {timeout
   return false
 }
 
-export async function readLayer(node:SDKNode, state:CaptureState, depth = 0, trail:string[] = []):Promise<DesignNode|null> {
+function rememberImageAssets(value:unknown, images?:Map<string,SDKImageSource>, seen=new WeakSet<object>(), depth=0):void {
+  if (!images || !value || typeof value !== 'object' || seen.has(value) || depth>16) return
+  seen.add(value)
+  const item=value as SDKImageSource
+  if (typeof item.url==='string' && typeof item.getData==='function') images.set(item.url,item)
+  for (const key of Object.keys(value)) {
+    try {rememberImageAssets((value as Record<string,unknown>)[key],images,seen,depth+1)}
+    catch { /* Optional lazy SDK getter may not be available. */ }
+  }
+}
+
+export async function readLayer(node:SDKNode, state:CaptureState, depth = 0, trail:string[] = [], imageSources?:Map<string,SDKImageSource>):Promise<DesignNode|null> {
   if (state.count >= state.maxNodes) {
+    state.truncated = true
     state.warnings.add(`Stopped at ${state.maxNodes} nodes. Select a smaller section or raise the exporter limit.`)
     return null
   }
@@ -117,7 +129,8 @@ export async function readLayer(node:SDKNode, state:CaptureState, depth = 0, tra
     try {
       if (!(key in node)) continue
       const value = node[key]
-      if (value == null || typeof value === 'function') continue
+      if (value === undefined || typeof value === 'function') continue
+      rememberImageAssets(value,imageSources)
       result.attributes[key] = jsonSafe(value)
     } catch (error) {
       state.warnings.add(`${layerPath} [${result.id}]: could not read ${key}: ${errorMessage(error)}`)
@@ -162,28 +175,37 @@ export async function readLayer(node:SDKNode, state:CaptureState, depth = 0, tra
       else state.warnings.add('Layer rect unavailable (getRect returned null); the page canvas was probably not hydrated.')
     } catch (error) { state.warnings.add('Layer rect unavailable: ' + errorMessage(error)) }
   }
-  if (depth > 40) {
+  if (depth > 512) {
+    state.truncated = true
     state.warnings.add(`${layerPath} [${result.id}]: skipped unusually deep descendants`)
     return result
   }
   try {
     const children = typeof node.getChildren === 'function' ? await node.getChildren() : []
     for (const child of children || []) {
-      const item = await readLayer(child, state, depth + 1, [...trail, layerName])
-      if (item) result.children.push(item)
-      if (state.count >= state.maxNodes) break
+      if (state.count >= state.maxNodes) {
+        state.truncated = true
+        state.warnings.add(`Stopped at ${state.maxNodes} nodes. Select a smaller section or raise the exporter limit.`)
+        break
+      }
+      try {
+        const item = await readLayer(child, state, depth + 1, [...trail, layerName], imageSources)
+        if (item) result.children.push(item)
+      } catch (error) {
+        state.warnings.add(`${layerPath} [${String(child?.id ?? 'unknown')}]: could not capture child: ${errorMessage(error)}`)
+      }
     }
   } catch (error) { state.warnings.add(`${layerPath} [${result.id}]: could not read descendants: ${errorMessage(error)}`) }
   return result
 }
 
-export async function captureSelection(framer:SDKClient, maxNodes = 750):Promise<Snapshot> {
+export async function captureSelection(framer:SDKClient, maxNodes = 750, imageSources?:Map<string,SDKImageSource>):Promise<Snapshot> {
   const selection = await framer.getSelection?.()
   if (!selection || selection.length === 0) throw new Error('Select a layer or frame in Framer first.')
-  const state = { count: 0, maxNodes, warnings: new Set<string>() }
+  const state = { count: 0, maxNodes, warnings: new Set<string>(), truncated: false }
   const roots:DesignNode[] = []
   for (const node of selection) {
-    const exported = await readLayer(node, state)
+    const exported = await readLayer(node, state, 0, [], imageSources)
     if (exported) roots.push(exported)
   }
   return {
@@ -191,7 +213,7 @@ export async function captureSelection(framer:SDKClient, maxNodes = 750):Promise
     disclaimer: 'Snapshot of properties exposed through the public Framer Plugin API; not Framer internal source JSON.',
     exportedAt: new Date().toISOString(),
     selectedCount: selection.length,
-    truncated:state.count>=state.maxNodes,
+    truncated:state.truncated,
     nodeCount: state.count,
     roots,
     warnings: [...state.warnings],

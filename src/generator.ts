@@ -5,6 +5,9 @@ import {validateInlineRuns} from './inline-text.ts'
 import type {Attributes,DesignNode,Snapshot,Axis,CSSProperties,RenderOptions,CodeImport,ReusableBlock,NativeField} from './types.ts'
 import {svgMarkup, svgPath, inheritsIconColor} from './vectors.ts'
 /** Deterministic first-pass TSX / Tailwind / CSS generator from canvas snapshots. */
+// JSX literal attributes interpret entities and cannot represent embedded quotes safely.
+const jsxAttr=(value:string):string=>/[\"&<>\r\n]/.test(value)?'{'+JSON.stringify(value)+'}':JSON.stringify(value)
+
 
 function cssLen(v: any):string|null {
   if (typeof v === 'number' && Number.isFinite(v)) return `${v}px`
@@ -82,6 +85,9 @@ export function hasUnhydratedPositions(roots:DesignNode[]) {
     const n = stack.pop()!
     const a = n.attributes || {}
     if (a.position !== 'absolute' || EDGE_KEYS.some(k => a[k] != null && a[k] !== '')) return false
+    // Framer's unhydrated placeholder is explicitly pinned to 0%, not an arbitrary centered layer.
+    const zero=(v:unknown)=>v===0||v==='0'||v==='0%'||v==='0px'
+    if(!zero(a.centerX)||!zero(a.centerY))return false
     layers++
     stack.push(...(n.children || []))
   }
@@ -260,14 +266,14 @@ export function expandCanvasInstance(instance:DesignNode, component:DesignNode|n
   if (!variants.length) return null
   const ia = instance.attributes || {}
   const selected=ia.controls?.variant??component?.attributes?.defaultVariantId
-  const variant=selected==null?variants[0]:variants.find(v=>v.id===selected)
+  const variant=selected==null?(variants.find(v=>v.attributes?.isPrimaryVariant===true)??variants[0]):variants.find(v=>v.id===selected)
   if(!variant){if(component?.attributes?.editorComponentId)throw Error('Unresolved captured component variant '+String(selected));return null}
   if(ia.editorComponentId&&component?.attributes?.editorComponentId&&ia.editorComponentId!==component.attributes.editorComponentId)throw Error('Captured component instance identity mismatch')
   const attributes:Attributes = {...variant.attributes}
   // Preserve the authoritative variant wrapper name independently of the instance name.
   if(component?.attributes?.editorComponentId&&typeof variant.attributes?.name==='string'&&variant.attributes.name)attributes.editorVariantName=variant.attributes.name
   for (const key of OFFSET_KEYS) delete attributes[key]
-  for (const key of ['name','position','width','height','visible','opacity','rotation',...OFFSET_KEYS]) if (ia[key] !== undefined) attributes[key] = ia[key]
+  for (const key of ['name','position','width','height','minWidth','maxWidth','minHeight','maxHeight','aspectRatio','zIndex','visible','opacity','rotation',...OFFSET_KEYS]) if (ia[key] !== undefined) attributes[key] = ia[key]
   // Definition IDs repeat for every instance. Use stable occurrence IDs so evidence
   // never applies one instance's text style to an unrelated placement.
   const scope=(n:DesignNode):DesignNode=>{
@@ -279,11 +285,11 @@ export function expandCanvasInstance(instance:DesignNode, component:DesignNode|n
 }
 // Read-only expansion for matching and indexing. Uses exactly the renderer's variant
 // resolution and depth bound; the original archive remains immutable.
-export function expandCanvasTree(node:DesignNode,resolve:(id:unknown)=>DesignNode|null,depth=2):DesignNode {
-  const expanded=node.kind==='ComponentInstanceNode'&&!node.children?.length&&depth<MAX_INSTANCE_DEPTH
+export function expandCanvasTree(node:DesignNode,resolve:(id:unknown)=>DesignNode|null,depth=2,instanceDepth=0):DesignNode {
+  const expanded=node.kind==='ComponentInstanceNode'&&!node.children?.length&&instanceDepth<MAX_INSTANCE_DEPTH
     ? expandCanvasInstance(node,resolve(node.attributes?.componentIdentifier)) : null
   const root=expanded||node
-  return {...root,children:(root.children||[]).map(c=>expandCanvasTree(c,resolve,depth+1))}
+  return {...root,children:(root.children||[]).map(c=>expandCanvasTree(c,resolve,depth+1,instanceDepth+(expanded?1:0)))}
 }
 /** A breakpoint's canvas position (absolute at 0,0) would take the page out of flow and collapse the document height. */
 export function inFlowRoot(root:DesignNode) {
@@ -328,6 +334,7 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
   const warnings = [...(snapshot.warnings || [])]
   if (hasUnhydratedPositions(snapshot.roots)) warnings.push('Layer positions were not hydrated in this export (every layer absolute at centerX/centerY 0%); layers are kept in document flow. Re-export after opening the page in Framer to capture real positions.')
   let nodeIndex = 0
+  let activeInstanceExpansions = 0
   const unhydrated = hasUnhydratedPositions(snapshot.roots)
   const codeImports = new Map<string,CodeImport>()
   const reusableBlocks:ReusableBlock[] = []
@@ -401,14 +408,14 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
     if (Object.keys(localCss).length) css[`.${cls}`] = localCss
     const className = [...tw, cls].join(' ')
     // Layer id on the DOM lets preview fidelity checks compare each rendered box with its captured rect.
-    const classAttr = `className=${JSON.stringify(className)}` + (typeof node.id === 'string' ? ` data-f2a-node=${JSON.stringify(node.id)}` : '')
+    const classAttr = `className=${jsxAttr(className)}` + (typeof node.id === 'string' ? ` data-f2a-node=${jsxAttr(node.id)}` : '') + (attrs.isBreakpoint===true ? ' data-f2a-breakpoint-root=\"true\"' : '')
     const indent = '  '.repeat(depth)
     if(field && node.id===field.id){
       Object.assign(localCss,{width:'100%','min-width':'0',height:'auto',margin:'0',padding:'0',border:'0','background-color':'transparent','box-shadow':'none',outline:'none','flex-shrink':'1',...(parentAxis==='row'?{'flex-grow':'1','flex-basis':'0px'}:{})})
       css[`.${cls}`]=localCss
       css[`.${cls}::placeholder`]={color:'currentColor',opacity:'1'}
       css[`.${cls}:focus-visible`]={outline:'1px solid currentColor','outline-offset':'1px'}
-      return `${indent}<input ${classAttr} type=${JSON.stringify(field.type)} aria-label=${JSON.stringify(field.label)} placeholder=${JSON.stringify(field.placeholder)} autoComplete="off" />`
+      return `${indent}<input ${classAttr} type=${JSON.stringify(field.type)} aria-label=${jsxAttr(field.label)} placeholder=${jsxAttr(field.placeholder)} autoComplete="off" />`
     }
     if (node.kind === 'ComponentInstanceNode' && typeof options.resolveCodeComponent === 'function') {
       const resolved = options.resolveCodeComponent(attrs.componentIdentifier)
@@ -419,9 +426,13 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
         return `${indent}<div ${classAttr}><${alias} {...${JSON.stringify(controls)}} /></div>`
       }
     }
-    if (node.kind === 'ComponentInstanceNode' && !(node.children || []).length && typeof options.resolveCanvasComponent === 'function' && depth < MAX_INSTANCE_DEPTH) {
+    if (node.kind === 'ComponentInstanceNode' && !(node.children || []).length && typeof options.resolveCanvasComponent === 'function' && activeInstanceExpansions < MAX_INSTANCE_DEPTH) {
       const expanded = expandCanvasInstance(node, options.resolveCanvasComponent(attrs.componentIdentifier))
-      if (expanded) return renderNode(expanded, depth, parentAxis, parent, field)
+      if (expanded) {
+        activeInstanceExpansions++
+        try { return renderNode(expanded, depth, parentAxis, parent, field) }
+        finally { activeInstanceExpansions-- }
+      }
     }
     const ownField = nativeField(node,parent)
     const runs = !node.richTextHTML && !attrs.inlineTextStyle ? validateInlineRuns(node.reference?.inlineRuns,textWithLayerBreaks(node)) : null
@@ -453,21 +464,21 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
       if (inheritsIconColor(inlineSvg)) {
         const mask = JSON.stringify(`url(${svgSource})`)
         const label = String(attrs.altText || attrs.alt || attrs.name || 'Icon')
-        const maskWidth = /^(\d+(?:\.\d+)?)(?:px|rem|em)$/.test(String(attrs.width)) ? attrs.width : '24px'
-        const maskHeight = /^(\d+(?:\.\d+)?)(?:px|rem|em)$/.test(String(attrs.height)) ? attrs.height : maskWidth
+        const maskWidth = cssLen(attrs.width) ?? '24px'
+        const maskHeight = cssLen(attrs.height) ?? maskWidth
         const controlColor = Object.values(attrs.controls || {}).find(v => cssColor(v))
         const capturedColor=attrs.textColor || attrs.color || controlColor
         const iconColor = options.resolveCapturedColor?.(capturedColor,node,'iconColor') || cssColor(capturedColor) || 'inherit'
         const native=nativeVector(inlineSvg)
-        if(native)return `${indent}<svg ${classAttr}${native.attributes} role="img" aria-label=${JSON.stringify(label)} data-f2a-vector-asset=${JSON.stringify(svgSource)} style={{ display: ${JSON.stringify(attrs.visible === false ? "none" : "inline-block")}, width: ${JSON.stringify(maskWidth)}, height: ${JSON.stringify(maskHeight)}, color: ${JSON.stringify(iconColor)} }}>${native.children}</svg>`
-        return `${indent}<span ${classAttr} role="img" aria-label=${JSON.stringify(label)} style={{ display: ${JSON.stringify(attrs.visible === false ? "none" : "inline-block")}, width: ${JSON.stringify(maskWidth)}, height: ${JSON.stringify(maskHeight)}, color: ${JSON.stringify(iconColor)}, backgroundColor: "currentColor", maskImage: ${mask}, WebkitMaskImage: ${mask}, maskSize: "contain", WebkitMaskSize: "contain", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", maskPosition: "center", WebkitMaskPosition: "center" }} />`
+        if(native)return `${indent}<svg ${classAttr}${native.attributes} role="img" aria-label=${jsxAttr(label)} data-f2a-vector-asset=${JSON.stringify(svgSource)} style={{ display: ${JSON.stringify(attrs.visible === false ? "none" : "inline-block")}, width: ${JSON.stringify(maskWidth)}, height: ${JSON.stringify(maskHeight)}, color: ${JSON.stringify(iconColor)} }}>${native.children}</svg>`
+        return `${indent}<span ${classAttr} role="img" aria-label=${jsxAttr(label)} style={{ display: ${JSON.stringify(attrs.visible === false ? "none" : "inline-block")}, width: ${JSON.stringify(maskWidth)}, height: ${JSON.stringify(maskHeight)}, color: ${JSON.stringify(iconColor)}, backgroundColor: "currentColor", maskImage: ${mask}, WebkitMaskImage: ${mask}, maskSize: "contain", WebkitMaskSize: "contain", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", maskPosition: "center", WebkitMaskPosition: "center" }} />`
       }
-      return `${indent}<img ${classAttr} src=${JSON.stringify(svgSource)} alt=${JSON.stringify(String(attrs.altText || attrs.alt || attrs.name || ''))} />`
+      return `${indent}<img ${classAttr} src=${JSON.stringify(svgSource)} alt=${jsxAttr(String(attrs.altText || attrs.alt || attrs.name || ''))} />`
     }
     const imageUrl = url(attrs.image || attrs.backgroundImage)
     const isImageLayer = /ImageNode/i.test(node.kind)
     if (isImageLayer && imageUrl) {
-      return `${indent}<img ${classAttr} src=${JSON.stringify(imageUrl)} alt=${JSON.stringify(String(attrs.altText || attrs.alt || attrs.name || ''))} />`
+      return `${indent}<img ${classAttr} src=${JSON.stringify(imageUrl)} alt=${jsxAttr(String(attrs.altText || attrs.alt || attrs.name || ''))} />`
     }
     let tag = typeof node.text === 'string' ? 'p' : 'div'
     if(typeof node.text!=='string'&&/^(main|nav|header|footer|aside|article|section|div)$/.test(attrs.htmlTag))tag=attrs.htmlTag
@@ -476,10 +487,10 @@ export function generateBundle(snapshot:Snapshot, options:RenderOptions = {}) {
     const link = safeLink(attrs.link)
     if (link) tag = 'a'
     const props = [`${classAttr}`]
-    if(typeof attrs.ariaLabel==='string')props.push('aria-label='+JSON.stringify(attrs.ariaLabel))
+    if(typeof attrs.ariaLabel==='string')props.push('aria-label='+jsxAttr(attrs.ariaLabel))
     if(typeof attrs.ariaHidden==='boolean')props.push('aria-hidden={'+attrs.ariaHidden+'}')
     if (link) {
-      props.push(`href=${JSON.stringify(link)}`)
+      props.push(`href=${jsxAttr(link)}`)
       if (attrs.linkOpenInNewTab) props.push('target="_blank"', 'rel="noopener noreferrer"')
     }
     const attrString = props.join(' ')

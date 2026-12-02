@@ -96,7 +96,7 @@ export function buildPageTree<T extends {path:string}>(pages:T[]):Folder<T> {
 export function findBreakpoints(root:DesignNode) {
   const output:DesignNode[] = []
   function walk(node:DesignNode, depth:number):void {
-    if (depth > 10 || !node) return
+    if (depth > 512 || !node) return
     const a = node.attributes || {}
     if (a.isBreakpoint === true || a.isPrimaryBreakpoint === true) {
       output.push(node)
@@ -164,14 +164,14 @@ export function packagePage(page:PageInput, snapshot:Snapshot, {rawOnly=false}={
   }}
 }
 
-export async function capturePage(page:Pick<PageDescriptor,"id"|"path"|"type"|"node">, maxNodes = NODE_LIMIT_PER_PAGE, hydrate?:HydrationOptions):Promise<Snapshot> {
-  const state = {count:0, maxNodes, warnings:new Set<string>()}
+export async function capturePage(page:Pick<PageDescriptor,"id"|"path"|"type"|"node">, maxNodes = NODE_LIMIT_PER_PAGE, hydrate?:HydrationOptions, imageSources?:Map<string,import('./types.ts').SDKImageSource>):Promise<Snapshot> {
+  const state = {count:0, maxNodes, warnings:new Set<string>(), truncated:false}
   await hydrateCanvas(page.node, state.warnings, hydrate)
-  const root = await readLayer(page.node, state)
+  const root = await readLayer(page.node, state, 0, [], imageSources)
   if (!root) throw new Error('The page has no readable root node')
   // Older SDKs sometimes omit node kind, but the page type is known from discovery.
   if (root.kind === 'UnknownNode') root.kind = page.type === 'web' ? 'WebPageNode' : 'DesignPageNode'
-  const truncated = state.count >= maxNodes
+  const truncated = state.truncated
   if (truncated) state.warnings.add(`Page reached the ${maxNodes} node limit; export is incomplete.`)
   if (page.type === 'design') state.warnings.add('Design-page folder grouping is inferred from the page name/ID; the plugin API does not expose its native design-folder hierarchy.')
   return {
