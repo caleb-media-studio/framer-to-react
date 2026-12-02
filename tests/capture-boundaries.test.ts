@@ -68,3 +68,26 @@ test('captures native SDK image bytes once, preserving original MIME without URL
  assert.equal(result.manifest[0].mimeType,'image/png')
  assert.deepEqual(result.files[result.manifest[0].path!],Uint8Array.of(9,8,7))
 })
+
+test('preserves SDK-provided original bytes even if its URL is not a fetch-allowlisted host',async()=>{
+ const url='https://cdn.example.test/asset.png'
+ const references={urls:[{url,usedBy:['background']}],inlineSvg:[]}
+ const image:SDKImageSource={url,getData:async()=>({bytes:Uint8Array.of(3,4,5),mimeType:'image/png'})}
+ const result=await bundleAssets(references,async()=>{throw Error('Should never fetch URL')},new Map([[url,image]]))
+ assert.equal(result.manifest[0].bundled,true)
+ assert.deepEqual(result.files[result.manifest[0].path!],Uint8Array.of(3,4,5))
+})
+test('falls back to allowlisted Framer URL download and reports failed SDK data read',async()=>{
+ const url='https://framerusercontent.com/capture.png'
+ const references={urls:[{url,usedBy:['background']}],inlineSvg:[]}
+ const image:SDKImageSource={url,getData:async()=>{throw Error('read permission')}}
+ let fetches=0
+ const result=await bundleAssets(references,async()=>{
+  fetches++
+  return {ok:true,status:200,arrayBuffer:async()=>Uint8Array.of(8,9).buffer,headers:{get:(key:string)=>key==='content-type'?'image/png':null}}
+ },new Map([[url,image]]))
+ assert.equal(fetches,1)
+ assert.equal(result.manifest[0].bundled,true)
+ assert.ok(result.warnings.some(w=>w.includes('Native Framer asset data unavailable')))
+ assert.deepEqual(result.files[result.manifest[0].path!],Uint8Array.of(8,9))
+})

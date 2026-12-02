@@ -90,7 +90,7 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false,imag
     if (seen.has(id)) continue
     seen.add(id)
     try {
-      const state = {count:0, maxNodes:5000, warnings:new Set<string>()}
+      const state = {count:0, maxNodes:5000, warnings:new Set<string>(), truncated:false}
       await hydrateCanvas(node, state.warnings)
       const root = await readLayer(node, state, 0, [], imageSources)
       if (!root) throw Error("Component root unavailable")
@@ -103,7 +103,7 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false,imag
       }
       files[folder + '/design.json'] = JSON.stringify(snapshot, null, 2)
       files[folder + '/AGENT.md'] = bundle?.agent || 'Raw reusable component definition; compile from design.json.'
-      componentFiles.push({id, name:node.componentName || node.name || id, folder, nodeCount:state.count, truncated:state.count >= state.maxNodes,warnings:snapshot.warnings})
+      componentFiles.push({id, name:node.componentName || node.name || id, folder, nodeCount:state.count, truncated:state.truncated,warnings:snapshot.warnings})
       componentSnapshots.push(snapshot)
     } catch (e) {warnings.push('Component ' + id + ': ' + errMsg(e))}
   }
@@ -115,13 +115,13 @@ export async function exportProjectLibrary(framer:SDKClient, {rawOnly=false,imag
   const vectorSets = await list(framer, 'getNodesWithType', warnings, 'VectorSetNode')
   for (const vectorSet of vectorSets) {
     try {
-      const state = {count:0, maxNodes:5000, warnings:new Set<string>()}
+      const state = {count:0, maxNodes:5000, warnings:new Set<string>(), truncated:false}
       const root = await readLayer(vectorSet, state, 0, [], imageSources)
       if (!root) continue
       const folder = uniqueFolder('library/vector-sets/' + slug(vectorSet.name || 'icons') + '-' + slug(vectorSet.id || 'unknown').slice(-40))
       const snapshot = {format:'framer-to-agent/vector-set-snapshot-v1', roots:[root], warnings:[...state.warnings]}
       files[folder + '/design.json'] = JSON.stringify(snapshot, null, 2)
-      vectorSetRecords.push({id:vectorSet.id || null, name:vectorSet.name || null, folder, count:state.count, truncated:state.count >= state.maxNodes})
+      vectorSetRecords.push({id:vectorSet.id || null, name:vectorSet.name || null, folder, count:state.count, truncated:state.truncated})
       componentSnapshots.push(snapshot)
     } catch (error) { warnings.push('Vector set ' + (vectorSet.name || vectorSet.id) + ': ' + errMsg(error)) }
   }
@@ -231,20 +231,27 @@ export async function bundleAssets(references:AssetReferences, fetchFn:AssetFetc
   let totalBytes = 0
   for (const [i, asset] of references.urls.slice(0, MAX_ASSETS).entries()) {
     const row:AssetRecord = {...asset,bundled:false}
-    if (!isFramerAsset(asset.url)) {
+    const image = imageSources?.get(asset.url)
+    const allowURLDownload = isFramerAsset(asset.url)
+    if (typeof image?.getData !== 'function' && !allowURLDownload) {
       row.reason = 'External or unsupported host; URL preserved without network request'
       manifest.push(row)
       continue
     }
     try {
-      const image = imageSources?.get(asset.url)
-      let blob:Uint8Array
+      let blob:Uint8Array|undefined
       let mimeType:string|undefined
-      if (image && typeof image.getData === 'function') {
-        const original = await image.getData()
-        blob = new Uint8Array(original.bytes)
-        mimeType = original.mimeType
-      } else {
+      if (typeof image?.getData === 'function') {
+        try {
+          const original = await image.getData()
+          blob = new Uint8Array(original.bytes)
+          mimeType = original.mimeType
+        } catch (error) {
+          warnings.push('Native Framer asset data unavailable for ' + asset.url + ': ' + errMsg(error))
+        }
+      }
+      if (!blob) {
+        if (!allowURLDownload)throw new Error('Native asset data unavailable; external URL download blocked')
         const response = await fetchFn(asset.url, {credentials:'omit',mode:'cors'})
         if (!response.ok) throw new Error('HTTP ' + response.status)
         const declaredSize = Number(response.headers?.get('content-length') || 0)

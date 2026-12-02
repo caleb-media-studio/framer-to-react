@@ -57,7 +57,7 @@ To trace a defect: compare the public SDK property → raw `design.json` → ver
 Validated on Node 24 with clean `npm ci`:
 
 - `npm run typecheck`: passed
-- `npm test`: **171/171 passed**, including 7 semantic, 5 capture and 4 new archive-integrity regressions
+- `npm test`: **173/173 passed**, including 7 semantic, 7 capture and 4 new archive-integrity regressions
 - `npm run build`: passed
 - `node examples/create-archive.ts <source.zip>` and `node bin/framer-to-react.ts compile <source.zip> --out <app>`: passed on synthetic fixture with **2 routes / 4 variants**
 - `npm install && npm run build` inside generated React project: passed
